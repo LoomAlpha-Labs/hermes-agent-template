@@ -276,7 +276,28 @@ def write_config_yaml(data: dict[str, str]) -> None:
         yaml.safe_dump(merged, f, sort_keys=False, default_flow_style=False)
 
 
+_ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def env_entry_problem(k, v) -> str | None:
+    """Why (k, v) cannot be stored as one `.env` line, or None if it can.
+
+    write_env emits raw `k=v` lines, so a newline in a value would inject a
+    second variable (e.g. GATEWAY_ALLOW_ALL_USERS=true) — found by property test.
+    """
+    if not isinstance(k, str) or not _ENV_KEY_RE.fullmatch(k):
+        return f"invalid variable name: {k!r}"
+    if not isinstance(v, str):
+        return f"{k}: value must be a string"
+    if any(c in v for c in "\r\n\x00"):
+        return f"{k}: value may not contain newlines or NUL"
+    return None
+
+
 def write_env(path: Path, data: dict[str, str]) -> None:
+    for k, v in data.items():
+        if problem := env_entry_problem(k, v):
+            raise ValueError(problem)
     path.parent.mkdir(parents=True, exist_ok=True)
     cat_order = ["model", "provider", "bedrock", "azure", "custom", "tool",
                  "telegram", "discord", "slack", "whatsapp",
@@ -1124,6 +1145,11 @@ async def api_config_put(request: Request):
     try:
         restart = body.pop("_restart", False)
         new_vars = body.get("vars", {})
+        if not isinstance(new_vars, dict):
+            return JSONResponse({"error": "vars must be an object"}, status_code=400)
+        for k, v in new_vars.items():
+            if problem := env_entry_problem(k, v):
+                return JSONResponse({"error": problem}, status_code=400)
         async with cfg_lock:
             existing = read_env(ENV_FILE)
             merged = unmask(new_vars, existing)
