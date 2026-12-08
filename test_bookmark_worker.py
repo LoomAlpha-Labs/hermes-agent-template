@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -198,6 +199,26 @@ class WorkerTests(unittest.TestCase):
             run.return_value = subprocess.CompletedProcess([], 1, b'secret stdout', b'secret stderr')
             with self.assertRaisesRegex(ValueError, '^DeltaOne read failed$'):
                 W.collect_delta_tweets({})
+
+    def test_nic_cycle_snapshot_deadline_and_failure(self):
+        payload = json.dumps({'tweets': [
+            {'id': '2', 'text': 'quantum', 'author': {'username': 'nic_carter'}},
+            {'id': '1', 'text': 'reply', 'inReplyToStatusId': '0', 'author': {'username': 'nic_carter'}},
+            {'id': '3', 'text': 'other', 'author': {'username': 'someone'}}]}).encode()
+        env = {'X_BIRD_AUTH_TOKEN': 'a', 'X_BIRD_CT0': 'b'}
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / 'nic'
+            done = subprocess.CompletedProcess([], 0, payload, b'')
+            with patch.dict(os.environ, env), patch.object(W.subprocess, 'run', return_value=done):
+                snapshot = W.nic_cycle(state_dir, clock=lambda: 100)
+                self.assertIsNone(W.nic_cycle(state_dir, clock=lambda: 101))
+            self.assertEqual([(p['id'], p['is_reply']) for p in snapshot['posts']],
+                             [('2', False), ('1', True)])
+            failed = subprocess.CompletedProcess([], 1, b'', b'secret-cookie')
+            with patch.dict(os.environ, env), patch.object(W.subprocess, 'run', return_value=failed):
+                snapshot = W.nic_cycle(state_dir, clock=lambda: 100 + W.NIC_INTERVAL)
+            self.assertEqual(snapshot['status'], 'failed')
+            self.assertNotIn('secret-cookie', (state_dir / 'snapshot.json').read_text())
 
     def test_delta_cycle_private_atomic_and_separate_deadline(self):
         tweets = [{'id': '101', 'text': 'Jensen Huang board restored',
