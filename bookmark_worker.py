@@ -19,9 +19,11 @@ INTERVAL = 3600
 DELTA_STATE = Path('/data/.hermes/state/delta-one-x')
 DELTA_INTERVAL = 900
 DELTA_COUNT = 50
-NIC_STATE = Path('/data/.hermes/state/nic-carter-x')
-NIC_INTERVAL = 1800
-NIC_COUNT = 60
+# Fixed, owner-named profiles. Each snapshot is read by a signed wiki script.
+PROFILES = {'nic_carter': Path('/data/.hermes/state/nic-carter-x'),
+            'tulipking': Path('/data/.hermes/state/tulipking-x')}
+PROFILE_INTERVAL = 1800
+PROFILE_COUNT = 60
 GENERATED_STATE_RULES = {
     'wiki/investing/assets/gocollect-watch/state.json':
         ('last_attempt_utc', 'last_good_utc'),
@@ -176,23 +178,23 @@ def delta_cycle(state_dir=DELTA_STATE, clock=time.time):
     return state
 
 
-def collect_nic_posts(environ=None):
+def collect_profile_posts(handle, environ=None):
     """Bounded read of one fixed profile; Jesse receives post text, never X credentials."""
     result = subprocess.run(
-        ['bird', 'user-tweets', '@nic_carter', '-n', str(NIC_COUNT), '--json', '--plain'],
+        ['bird', 'user-tweets', '@' + handle, '-n', str(PROFILE_COUNT), '--json', '--plain'],
         env=bird_env(os.environ if environ is None else environ),
         capture_output=True, timeout=90)
     if result.returncode:
         raise ValueError('Profile read failed')
     try:
         tweets = json.loads(result.stdout)['tweets']
-        posts = [{'id': t['id'], 'author': 'nic_carter', 'text': t['text'],
+        posts = [{'id': t['id'], 'author': handle, 'text': t['text'],
                   'is_reply': bool(t.get('inReplyToStatusId'))}
                  for t in tweets
-                 if t['author']['username'].casefold() == 'nic_carter']
+                 if t['author']['username'].casefold() == handle]
     except (UnicodeError, ValueError, KeyError, TypeError, AttributeError):
         raise ValueError('Invalid profile response') from None
-    if (not posts or len(posts) > NIC_COUNT
+    if (not posts or len(posts) > PROFILE_COUNT
             or len({p['id'] for p in posts}) != len(posts)
             or not all(isinstance(p['id'], str) and re.fullmatch(r'[0-9]+', p['id'])
                        and isinstance(p['text'], str) for p in posts)):
@@ -200,20 +202,20 @@ def collect_nic_posts(environ=None):
     return posts
 
 
-def nic_cycle(state_dir=NIC_STATE, clock=time.time):
-    """Write the snapshot agent/scripts/btc_crypto_watch.py reads; skip until due."""
+def profile_cycle(handle, state_dir, clock=time.time):
+    """Write one profile's snapshot; skip until due."""
     started = clock()
     status_path = state_dir / 'worker-status.json'
     if started < load(status_path, {}).get('next_run_at', 0):
         return None
     snapshot: dict[str, object] = {'collected_at': started, 'status': 'failed',
-                                   'source': '@nic_carter'}
+                                   'source': '@' + handle}
     try:
-        snapshot.update(status='ok', posts=collect_nic_posts())
+        snapshot.update(status='ok', posts=collect_profile_posts(handle))
     except (OSError, ValueError, subprocess.TimeoutExpired):
         snapshot['reason'] = 'Profile collection unavailable; inspect Bird session'
     private_atomic(state_dir / 'snapshot.json', snapshot)
-    private_atomic(status_path, {'next_run_at': started + NIC_INTERVAL,
+    private_atomic(status_path, {'next_run_at': started + PROFILE_INTERVAL,
                                  'collection_status': snapshot['status']})
     return snapshot
 
@@ -238,10 +240,11 @@ def delta_main():
             except (OSError, ValueError, TypeError):
                 # No exception text from Bird or the filesystem reaches logs.
                 print('{"worker":"delta-one","status":"failed"}', flush=True)
-            try:
-                nic_cycle()
-            except (OSError, ValueError, TypeError):
-                print('{"worker":"nic-carter","status":"failed"}', flush=True)
+            for handle, state_dir in PROFILES.items():
+                try:
+                    profile_cycle(handle, state_dir)
+                except (OSError, ValueError, TypeError):
+                    print(json.dumps({'worker': handle, 'status': 'failed'}), flush=True)
             time.sleep(15)
 
 
