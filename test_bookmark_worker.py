@@ -210,15 +210,27 @@ class WorkerTests(unittest.TestCase):
             state_dir = Path(tmp) / 'nic'
             done = subprocess.CompletedProcess([], 0, payload, b'')
             with patch.dict(os.environ, env), patch.object(W.subprocess, 'run', return_value=done):
-                snapshot = W.nic_cycle(state_dir, clock=lambda: 100)
-                self.assertIsNone(W.nic_cycle(state_dir, clock=lambda: 101))
+                snapshot = W.profile_cycle('nic_carter', state_dir, clock=lambda: 100)
+                self.assertIsNone(W.profile_cycle('nic_carter', state_dir, clock=lambda: 101))
             self.assertEqual([(p['id'], p['is_reply']) for p in snapshot['posts']],
                              [('2', False), ('1', True)])
             failed = subprocess.CompletedProcess([], 1, b'', b'secret-cookie')
             with patch.dict(os.environ, env), patch.object(W.subprocess, 'run', return_value=failed):
-                snapshot = W.nic_cycle(state_dir, clock=lambda: 100 + W.NIC_INTERVAL)
+                snapshot = W.profile_cycle('nic_carter', state_dir, clock=lambda: 100 + W.PROFILE_INTERVAL)
             self.assertEqual(snapshot['status'], 'failed')
             self.assertNotIn('secret-cookie', (state_dir / 'snapshot.json').read_text())
+
+    def test_tulipking_is_collected_from_his_own_fixed_profile(self):
+        payload = json.dumps({'tweets': [
+            {'id': '5', 'text': 'cycle', 'author': {'username': 'TulipKing'}}]}).encode()
+        env = {'X_BIRD_AUTH_TOKEN': 'a', 'X_BIRD_CT0': 'b'}
+        done = subprocess.CompletedProcess([], 0, payload, b'')
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env), \
+                patch.object(W.subprocess, 'run', return_value=done) as run:
+            snapshot = W.profile_cycle('tulipking', Path(tmp) / 'tk', clock=lambda: 100)
+        self.assertEqual(run.call_args[0][0][:3], ['bird', 'user-tweets', '@tulipking'])
+        self.assertEqual(snapshot['posts'][0]['author'], 'tulipking')
+        self.assertEqual(set(W.PROFILES), {'nic_carter', 'tulipking'})
 
     def test_delta_cycle_private_atomic_and_separate_deadline(self):
         tweets = [{'id': '101', 'text': 'Jensen Huang board restored',
